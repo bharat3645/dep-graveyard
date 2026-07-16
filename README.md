@@ -33,8 +33,9 @@ do I fix this week?"
                     +---------------------+
   requirements.txt  |                     |
   package.json ---->|  Ecosystem parsers  |  (ABC: Ecosystem)
-                    |  - PythonRequirements|
+  go.mod            |  - PythonRequirements|
                     |  - NpmPackageJson    |
+                    |  - GoMod             |
                     +----------+----------+
                                | List[Dependency]
                                v
@@ -42,7 +43,7 @@ do I fix this week?"
               |        Pipeline (scan)         |
               |  for each dependency:          |
               |   - RegistryClient  -----------+---> PyPI JSON API / npm registry
-              |       .get_registry_info()     |    (license, last release date)
+              |       .get_registry_info()     |    / Go module proxy
               |   - VulnerabilityClient -------+---> OSV.dev API
               |       .query()                 |    (CVE / advisory severity)
               +---------------+-----------------+
@@ -71,10 +72,10 @@ do I fix this week?"
                                   if ANTHROPIC_API_KEY is set)
 ```
 
-Adding a third ecosystem (e.g. Go modules) means writing one new class that
-implements `Ecosystem.parse(text) -> List[Dependency]` and registering it in
-`depgraveyard/ecosystems/__init__.py`. Nothing else in the pipeline needs to
-change.
+Adding a fourth ecosystem (e.g. Cargo, RubyGems) means writing one new class
+that implements `Ecosystem.parse(text) -> List[Dependency]` and registering
+it in `depgraveyard/ecosystems/__init__.py`. Nothing else in the pipeline
+needs to change — that's exactly how Go module support was added.
 
 ## Installation
 
@@ -94,6 +95,9 @@ python -m depgraveyard scan requirements.txt
 
 # Scan an npm project, write JSON to a file
 python -m depgraveyard scan package.json --format json --output report.json
+
+# Scan a Go module
+python -m depgraveyard scan go.mod
 
 # Include a narrative summary paragraph (falls back to a deterministic
 # template unless ANTHROPIC_API_KEY is set)
@@ -128,6 +132,8 @@ registry/OSV data) produces a report like:
 - Known advisories: GHSA-abcd-1234
 - Remediation: Bump to 4.2.7 or later to resolve known vulnerabilities.
 ```
+
+`examples/sample_go.mod` is available for trying the Go path the same way.
 
 ## Scoring model
 
@@ -169,13 +175,14 @@ pip install -r requirements.txt
 pytest
 ```
 
-The full suite (manifest parsing for both ecosystems, the scoring functions
-with hand-computed expected scores, report generation/formatting, the CLI,
-and the LLM fallback path) runs with **zero real network calls** - the
-registry and OSV.dev clients are dependency-injected with in-memory fakes
-(`tests/fakes.py`) everywhere except the small `LiveRegistryClient` /
-`OSVClient` HTTP implementations themselves, which are only exercised when
-you actually run a scan.
+The full suite (manifest parsing for all three ecosystems, the scoring
+functions with hand-computed expected scores, report generation/formatting,
+the CLI, the Go module proxy path-escaping helper, and the LLM fallback
+path) runs with **zero real network calls** - the registry and OSV.dev
+clients are dependency-injected with in-memory fakes (`tests/fakes.py`)
+everywhere except the small `LiveRegistryClient` / `OSVClient` HTTP
+implementations themselves, which are only exercised when you actually run
+a scan.
 
 ## Limitations
 
@@ -186,12 +193,19 @@ you actually run a scan.
   score; severity is bucketed from whatever's available (numeric score or a
   database-specific severity label) and may not match another tool's exact
   number.
-- **Two ecosystems today** (PyPI/requirements.txt, npm/package.json). Adding
-  more is a small, well-isolated change (see Architecture above) but isn't
-  done yet - no Go modules, Cargo, RubyGems, etc.
+- **Three ecosystems today** (PyPI/requirements.txt, npm/package.json,
+  Go/go.mod). Adding more is a small, well-isolated change (see Architecture
+  above) but isn't done yet - no Cargo, RubyGems, etc.
+- **Go license data isn't fetched yet.** The Go module proxy protocol
+  doesn't expose license metadata the way PyPI/npm do (it lives on
+  pkg.go.dev instead, with no equivalent simple JSON endpoint), so Go
+  dependencies always score "unknown license" (10 pts) rather than a real
+  assessment. Flagged honestly rather than guessed.
 - **No dependency resolution.** Unpinned/range constraints (`>=2.0,<3.0`,
   `^4.17.21`) are reported as-is; dep-graveyard does not resolve them to a
-  concrete installed version the way a lockfile-aware tool would.
+  concrete installed version the way a lockfile-aware tool would. (Go's
+  `require` directives are the exception - go.mod always records a
+  concrete resolved version.)
 - **License strings are registry-reported**, not verified against actual
   `LICENSE` file contents, and can be missing or wrong at the source.
 

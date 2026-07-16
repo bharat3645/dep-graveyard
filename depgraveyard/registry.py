@@ -1,10 +1,10 @@
 """Registry client layer: talks to package registries for metadata.
 
 Provides a small interface (`RegistryClient`) so the rest of the
-pipeline never needs to know whether it's talking to PyPI or npm (or,
-later, crates.io / Go proxy / etc). `LiveRegistryClient` does real
-HTTP calls; tests inject a fake implementation instead so the test
-suite never touches the network.
+pipeline never needs to know whether it's talking to PyPI, npm, or the
+Go module proxy. `LiveRegistryClient` does real HTTP calls; tests
+inject a fake implementation instead so the test suite never touches
+the network.
 """
 
 from abc import ABC, abstractmethod
@@ -47,7 +47,8 @@ class RegistryClient(ABC):
 
 
 class LiveRegistryClient(RegistryClient):
-    """Real HTTP-backed registry client (PyPI JSON API + npm registry)."""
+    """Real HTTP-backed registry client (PyPI JSON API, npm registry,
+    and the Go module proxy)."""
 
     def __init__(self, session: Optional[requests.Session] = None, timeout: int = _DEFAULT_TIMEOUT):
         self._session = session or requests.Session()
@@ -58,6 +59,8 @@ class LiveRegistryClient(RegistryClient):
             return self._pypi_info(name)
         if ecosystem == "npm":
             return self._npm_info(name)
+        if ecosystem == "go":
+            return self._go_info(name)
         return RegistryInfo()
 
     def _pypi_info(self, name: str) -> RegistryInfo:
@@ -125,6 +128,54 @@ class LiveRegistryClient(RegistryClient):
             latest_release_date=release_date,
             license=license_str,
         )
+
+    def _go_info(self, name: str) -> RegistryInfo:
+        # The Go module proxy protocol requires escaping uppercase
+        # letters in module paths (they'd otherwise collide on
+        # case-insensitive filesystems/storage): each uppercase letter
+        # becomes '!' followed by its lowercase form.
+        # https://go.dev/ref/mod#module-proxy
+        escaped = escape_go_module_path(name)
+        url = f"https://proxy.golang.org/{escaped}/@latest"
+        try:
+            resp = self._session.get(url, timeout=self._timeout)
+            if resp.status_code != 200:
+                return RegistryInfo()
+            data = resp.json()
+        except (requests.RequestException, ValueError):
+            return RegistryInfo()
+
+        latest_version = data.get("Version")
+
+        release_date = None
+        time_str = data.get("Time")
+        if time_str:
+            try:
+                release_date = _parse_iso(time_str)
+            except ValueError:
+                release_date = None
+
+        return RegistryInfo(
+            latest_version=latest_version,
+            latest_release_date=release_date,
+            # The module proxy protocol doesn't expose license metadata
+            # (that lives on pkg.go.dev, which has no equivalent simple
+            # JSON endpoint). Scoring treats an unknown license as a
+            # moderate risk rather than silently assuming it's fine.
+            license=None,
+        )
+
+
+def escape_go_module_path(path: str) -> str:
+    """Apply the Go module proxy's case-encoding to a module path.
+
+    Every uppercase ASCII letter is replaced with '!' followed by its
+    lowercase form, e.g. "github.com/GoogleCloudPlatform/foo" becomes
+    "github.com/!google!cloud!platform/foo". This lets the proxy use a
+    case-insensitive backing store without ambiguity between modules
+    that differ only in case.
+    """
+    return "".join(f"!{ch.lower()}" if ch.isupper() else ch for ch in path)
 
 
 def _parse_iso(value: str) -> datetime:

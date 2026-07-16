@@ -3,7 +3,7 @@
 Usage:
     python -m depgraveyard scan requirements.txt
     python -m depgraveyard scan package.json --format json --output report.json
-    python -m depgraveyard scan requirements.txt --summary
+    python -m depgraveyard scan go.mod --summary
 """
 
 import argparse
@@ -26,7 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     scan_parser = subparsers.add_parser("scan", help="Scan a manifest file and produce a risk report.")
-    scan_parser.add_argument("manifest", help="Path to requirements.txt or package.json")
+    scan_parser.add_argument("manifest", help="Path to requirements.txt, package.json, or go.mod")
     scan_parser.add_argument(
         "--format",
         choices=["markdown", "json"],

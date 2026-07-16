@@ -42,6 +42,7 @@ class VulnerabilityClient(ABC):
 _ECOSYSTEM_NAMES = {
     "pypi": "PyPI",
     "npm": "npm",
+    "go": "Go",
 }
 
 

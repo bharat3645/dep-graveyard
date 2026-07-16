@@ -1,4 +1,5 @@
 from depgraveyard.ecosystems import detect_ecosystem
+from depgraveyard.ecosystems.go_mod import GoModEcosystem
 from depgraveyard.ecosystems.npm_package_json import NpmPackageJsonEcosystem
 from depgraveyard.ecosystems.python_requirements import PythonRequirementsEcosystem
 
@@ -29,6 +30,24 @@ PACKAGE_JSON = """
     "react": "workspace:*"
   }
 }
+"""
+
+GO_MOD = """
+module github.com/example/service
+
+go 1.22
+
+require (
+	github.com/gin-gonic/gin v1.9.1
+	github.com/BurntSushi/toml v1.3.2
+	golang.org/x/crypto v0.14.0 // indirect
+)
+
+require github.com/stretchr/testify v1.8.4
+
+replace github.com/old/thing => github.com/new/thing v1.0.0
+
+exclude github.com/bad/thing v0.1.0
 """
 
 
@@ -82,9 +101,55 @@ def test_parse_package_json_pinned_version_only_for_exact_versions():
     assert by_name["react"].pinned_version is None
 
 
+def test_parse_go_mod_reads_single_and_grouped_require_blocks():
+    eco = GoModEcosystem()
+    deps = eco.parse(GO_MOD)
+    by_name = {d.name: d for d in deps}
+
+    assert set(by_name.keys()) == {
+        "github.com/gin-gonic/gin",
+        "github.com/BurntSushi/toml",
+        "golang.org/x/crypto",
+        "github.com/stretchr/testify",
+    }
+    for dep in deps:
+        assert dep.ecosystem == "go"
+
+
+def test_parse_go_mod_treats_require_version_as_pinned():
+    eco = GoModEcosystem()
+    deps = eco.parse(GO_MOD)
+    by_name = {d.name: d for d in deps}
+
+    # go.mod always records a concrete resolved version, so it's
+    # always treated as pinned (unlike npm ranges or unpinned pip specs).
+    assert by_name["github.com/BurntSushi/toml"].pinned_version == "v1.3.2"
+    assert by_name["github.com/BurntSushi/toml"].version_constraint == "v1.3.2"
+
+
+def test_parse_go_mod_ignores_replace_and_exclude_directives():
+    eco = GoModEcosystem()
+    deps = eco.parse(GO_MOD)
+    names = {d.name for d in deps}
+    # `replace` and `exclude` modify resolution, they don't declare a
+    # dependency the way `require` does -- neither should show up here.
+    assert "github.com/old/thing" not in names
+    assert "github.com/new/thing" not in names
+    assert "github.com/bad/thing" not in names
+
+
+def test_parse_go_mod_ignores_comment_only_lines():
+    eco = GoModEcosystem()
+    text = "// this whole file is just a comment for this test\nmodule x\n"
+    deps = eco.parse(text)
+    assert deps == []
+
+
 def test_detect_ecosystem_by_filename():
     assert isinstance(detect_ecosystem("app/requirements.txt"), PythonRequirementsEcosystem)
     assert isinstance(detect_ecosystem("frontend/package.json"), NpmPackageJsonEcosystem)
+    assert isinstance(detect_ecosystem("service/go.mod"), GoModEcosystem)
+    assert isinstance(detect_ecosystem("go.mod"), GoModEcosystem)
 
 
 def test_detect_ecosystem_unknown_raises():
